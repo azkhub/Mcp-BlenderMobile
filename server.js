@@ -92,16 +92,16 @@ async function subscriber(channel, onMessage) {
   return sub;
 }
 
-// Kirim perintah ke Blender web lewat Redis, lalu tunggu balasannya
-async function call(name, args) {
+// Kirim perintah ke Blender web milik ID ini lewat Redis, lalu tunggu balasannya
+async function call(user, name, args) {
   const id = randomUUID();
   let done;
   const reply = new Promise((resolve) => (done = resolve));
   const sub = await subscriber("res:" + id, (m) => done(JSON.parse(m)));
   let timer;
   try {
-    const n = await (await redis()).publish("cmd", JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }));
-    if (!n) throw new Error("Blender web belum connect. Buka tombol MCP, pilih WebSocket, klik Connect.");
+    const n = await (await redis()).publish("cmd:" + user, JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }));
+    if (!n) throw new Error("Blender web belum connect. Buka tombol MCP, tekan Start Server.");
     return await Promise.race([reply, new Promise((_, no) => {
       timer = setTimeout(() => no(new Error("Blender tidak membalas (tab mungkin tertidur).")), 20000);
     })]);
@@ -116,7 +116,9 @@ function parse(req) {
   const [, route, token] = u.pathname.split("/");
   return { route: u.searchParams.get("route") || route, token: u.searchParams.get("token") || token };
 }
-const allowed = (token) => !!process.env.MCP_TOKEN && token === process.env.MCP_TOKEN;
+// Link dari app = 32 karakter hex acak per pengguna. MCP_TOKEN (opsional) tetap boleh dipakai.
+const allowed = (token) =>
+  /^[a-f0-9]{32}$/.test(token || "") || (!!process.env.MCP_TOKEN && token === process.env.MCP_TOKEN);
 
 const server = http.createServer(async (req, res) => {
   const send = (status, body) => {
@@ -138,7 +140,7 @@ const server = http.createServer(async (req, res) => {
   const ok = (result) => send(200, { jsonrpc: "2.0", id, result });
   const fail = (code, message) => send(200, { jsonrpc: "2.0", id, error: { code, message } });
 
-  if (method === "initialize") return ok({ protocolVersion: params.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "blendermcp", version: "1.0.0" } });
+  if (method === "initialize") return ok({ protocolVersion: params.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "blendermcp", version: "1.1.0" } });
   if (method === "ping") return ok({});
   if (method === "tools/list") return ok({ tools: TOOLS });
   if (method !== "tools/call") return fail(-32601, "Method not found");
@@ -147,10 +149,10 @@ const server = http.createServer(async (req, res) => {
     const args = params.arguments || {};
     const def = DEFS.find((d) => "blender_" + d[0] === params.name);
     const r = def
-      ? await call("blender.run_js", { code: def[3] === null ? args.code : `const a = ${JSON.stringify(args)};\n${def[3]}` })
-      : await call("blender.screenshot", {});
+      ? await call(token, "blender.run_js", { code: def[3] === null ? args.code : `const a = ${JSON.stringify(args)};\n${def[3]}` })
+      : await call(token, "blender.screenshot", {});
     if (r.result?.image) return ok({ content: [{ type: "image", data: r.result.image, mimeType: "image/jpeg" }] });
-    return ok({ content: [{ type: "text", text: slim(r.result ?? r.error) }], isError: !!r.error });
+    return ok({ content: [{ type: "text", text: slim(r.result ?? r.error) ?? "ok" }], isError: !!r.error });
   } catch (e) {
     return ok({ content: [{ type: "text", text: e.message }], isError: true });
   }
@@ -161,7 +163,9 @@ const wss = new WebSocketServer({ server, verifyClient: ({ req }) => {
   return route === "ws" && allowed(token);
 } });
 
-wss.on("connection", async (ws) => {
+wss.on("connection", async (ws, req) => {
+  const { token } = parse(req);
+  const channel = "cmd:" + token;   // tiap ID punya jalur sendiri, jadi tidak tercampur antar pengguna
   const me = randomUUID();
   ws.on("message", async (data) => {
     try {
@@ -173,8 +177,8 @@ wss.on("connection", async (ws) => {
   let sub;
   ws.on("close", () => { clearInterval(ping); sub?.quit(); });
   try {
-    await (await redis()).publish("cmd", JSON.stringify({ kick: me }));
-    sub = await subscriber("cmd", (m) => {
+    await (await redis()).publish(channel, JSON.stringify({ kick: me }));
+    sub = await subscriber(channel, (m) => {
       const msg = JSON.parse(m);
       if (msg.kick) { if (msg.kick !== me) ws.close(4000, "diganti"); }
       else ws.send(m);
