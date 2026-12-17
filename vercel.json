@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/mcp/:token", "destination": "/api/server?route=mcp&token=:token" },
+    { "source": "/ws/:token", "destination": "/api/server?route=ws&token=:token" }
+  ]
+}

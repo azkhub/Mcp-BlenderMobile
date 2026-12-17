@@ -1,0 +1,6 @@
+{
+  "name": "blendermcp",
+  "private": true,
+  "type": "module",
+  "dependencies": { "redis": "^4.7.0", "ws": "^8.18.0" }
+}
